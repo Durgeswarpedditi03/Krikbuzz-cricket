@@ -73,6 +73,15 @@ test('API contract, roles, chat limits, ball replay, and WebSocket sequence', as
   const health = await request('/api/health')
   assert.deepEqual(health.body, { status: 'ok' })
 
+  if (fs.existsSync(path.join(projectRoot, 'dist', 'index.html'))) {
+    const frontend = await fetch(`http://127.0.0.1:${port}/`)
+    assert.match(frontend.headers.get('cache-control'), /no-store/)
+
+    const missingAsset = await fetch(`http://127.0.0.1:${port}/assets/missing-build-file.js`)
+    assert.equal(missingAsset.status, 404)
+    assert.doesNotMatch(missingAsset.headers.get('content-type'), /text\/html/)
+  }
+
   const signup = await request('/api/auth/signup', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

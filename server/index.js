@@ -876,8 +876,22 @@ app.post('/api/matches/:id/simulate', requireAuth, requireAdmin, validMatch, (_r
 
 const distPath = path.join(dirname, '..', 'dist')
 if (fs.existsSync(distPath)) {
-  app.use(express.static(distPath))
-  app.get(/^(?!\/api\/|\/ws$).*/, (_request, response) => response.sendFile(path.join(distPath, 'index.html')))
+  const indexPath = path.join(distPath, 'index.html')
+  const sendIndex = (_request, response) => {
+    response.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate')
+    response.sendFile(indexPath)
+  }
+  app.use(express.static(distPath, {
+    setHeaders(response, filePath) {
+      if (path.basename(filePath) === 'index.html') {
+        response.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate')
+      } else if (filePath.startsWith(path.join(distPath, 'assets') + path.sep)) {
+        response.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
+      }
+    },
+  }))
+  app.get(/^\/assets\/.*/, (_request, response) => response.sendStatus(404))
+  app.get(/^(?!\/api\/|\/ws$).*/, sendIndex)
 }
 
 const websocketServer = new WebSocketServer({ noServer: true })
