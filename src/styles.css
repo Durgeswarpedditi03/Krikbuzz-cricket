@@ -397,7 +397,7 @@ a { color: inherit; text-decoration: none; }
   .ball-copy p { font-size: 10px; }.ball-copy > span { font-size: 7px; }.ball-row time { font-size: 7px; }
   .right-rail { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }
   .prediction-panel { grid-column: 1 / -1; padding: 17px 18px 14px; }
-  .prediction-panel h2 br { display: none; }.prediction-panel h2 { font-size: 21px; }
+  .prediction-panel h2 { font-size: 21px; }
   .leaderboard-panel, .ask-panel { padding: 14px 12px; }
   .leader-empty small { font-size: 7px; }
   .suggestion-row { flex-wrap: wrap; }

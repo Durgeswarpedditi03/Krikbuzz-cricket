@@ -352,7 +352,7 @@ function PredictionCard({ match, token, askSignIn, onError, onRefresh }: {
 
   return <section className="panel prediction-panel" aria-labelledby="prediction-title">
     <div className="prediction-top"><span className="prediction-icon">↗</span><span className="section-kicker">CALL YOUR SHOT</span><span className={`lock-state ${isLocked ? 'locked' : ''}`}><i />{match?.status === 'completed' ? 'MATCH ENDED' : isLocked ? 'LOCKED' : 'OPEN'}</span></div>
-    <h2 id="prediction-title">How many this<br />over<span className="title-period">?</span></h2>
+    <h2 id="prediction-title">How many runs in this over<span className="title-period">?</span></h2>
     <p className="prediction-sub">Over {String(over).padStart(2, '0')} <span>·</span> Pick the runs bucket</p>
     <div className="bucket-options" role="group" aria-label="Choose runs for the over">{buckets.map((bucket, index) => <button key={bucket} aria-pressed={selected === bucket} disabled={isLocked || submitted} className={`bucket-button ${selected === bucket ? 'selected' : ''}`} onClick={() => setSelected(bucket)}><span>{bucket}</span><small>{['STEADY', 'MOMENTUM', 'FIREWORKS'][index]}</small></button>)}</div>
     <button className="primary-button predict-button" disabled={!selected || isLocked || submitted || submitting} onClick={predict}>{submitted ? 'Prediction locked in' : submitting ? 'Sending...' : 'Lock prediction'} <span>{submitted ? '✓' : '↗'}</span></button>
