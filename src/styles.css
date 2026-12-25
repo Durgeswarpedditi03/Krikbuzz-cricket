@@ -40,11 +40,13 @@ a { color: inherit; text-decoration: none; }
 .connection-pill i, .live-counter i, .lock-state i, .live-dot { width: 6px; height: 6px; background: var(--acid); border-radius: 50%; display: inline-block; box-shadow: 0 0 10px rgba(255, 122, 26, .78); }
 .connection-pill.connecting i { background: #edba54; box-shadow: 0 0 10px #edba5480; }
 .connection-pill.offline i { background: #eb7567; box-shadow: 0 0 10px #eb756780; }
-.signin-button, .profile-button { border: 1px solid rgba(255, 246, 235, .16); color: #f1eae2; background: transparent; border-radius: 6px; padding: 9px 13px; font-size: 10px; font-weight: 700; cursor: pointer; }
+.signin-button, .logout-button { border: 1px solid rgba(255, 246, 235, .16); color: #f1eae2; background: transparent; border-radius: 6px; padding: 9px 13px; font-size: 10px; font-weight: 700; cursor: pointer; }
 .signin-button span { color: var(--acid); margin-left: 8px; font-size: 13px; }
+.logout-button { border-color: #ff7a1a66; color: #ffae70; background: #ff7a1a12; transition: border-color .2s, background-color .2s; }
+.logout-button:hover { border-color: var(--acid); background: #ff7a1a20; }
 .admin-sim-button { padding: 7px 9px; border: 1px solid #ff7a1a66; border-radius: 5px; color: #ffae70; background: #ff7a1a12; font: 8px var(--mono); letter-spacing: .4px; cursor: pointer; }
 .admin-sim-button:disabled { opacity: .5; cursor: wait; }
-.profile-button { display: flex; align-items: center; gap: 8px; padding: 5px 9px 5px 5px; }
+.profile-button { display: flex; align-items: center; gap: 8px; padding: 5px 9px 5px 5px; border: 1px solid rgba(255, 246, 235, .16); border-radius: 6px; color: #f1eae2; }
 .profile-button > span { width: 23px; height: 23px; display: grid; place-items: center; border-radius: 6px; background: var(--acid); color: #2a1307; }
 .profile-button b { max-width: 85px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profile-button small { color: var(--acid); }
@@ -373,7 +375,7 @@ a { color: inherit; text-decoration: none; }
   .topbar { height: 65px; }
   .wordmark { font-size: 15px; gap: 8px; }.brand-mark { width: 26px; height: 26px; font-size: 14px; }
   .main-nav { display: none; }
-  .top-actions { gap: 12px; }.connection-pill { font-size: 7px; gap: 5px; }.signin-button { padding: 8px 10px; font-size: 9px; }
+  .top-actions { gap: 8px; }.connection-pill { font-size: 7px; gap: 5px; }.signin-button, .logout-button { padding: 8px 9px; font-size: 8px; }
   .profile-button b { display: none; }.profile-button small { display: none; }
   .match-hero { margin-top: 15px; min-height: 257px; padding: 16px 15px 0; }
   .match-hero.celebrating { padding-bottom: 3px; }

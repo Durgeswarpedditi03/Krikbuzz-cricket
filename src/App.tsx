@@ -245,7 +245,10 @@ function App() {
         <div className="top-actions">
           <span className={`connection-pill ${connection}`}><i />{connection === 'live' ? 'LIVE' : connection === 'offline' ? 'RECONNECTING' : 'CONNECTING'}</span>
           {user?.role === 'admin' && <button className="admin-sim-button" onClick={simulateBall} disabled={simulating}>{simulating ? 'SIMULATING' : '＋ BALL'}</button>}
-          {user ? <button className="profile-button" onClick={signOut} title="Sign out"><span>{user.name.slice(0, 1).toUpperCase()}</span><b>{user.name}</b><small>↗</small></button> : <button className="signin-button" onClick={() => { setAuthMode('login'); setAuthOpen(true) }}>Sign in <span>↗</span></button>}
+          {user ? <>
+            <div className="profile-button"><span>{user.name.slice(0, 1).toUpperCase()}</span><b>{user.name}</b></div>
+            <button className="logout-button" type="button" onClick={signOut}>Log out</button>
+          </> : <button className="signin-button" onClick={() => { setAuthMode('login'); setAuthOpen(true) }}>Sign in <span>↗</span></button>}
         </div>
       </header>
 
