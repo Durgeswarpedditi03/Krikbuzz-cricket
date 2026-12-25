@@ -19,7 +19,7 @@ Run `npm test` for the API contract smoke test. It starts an isolated local API 
 
 ## Vercel deployment
 
-The Vercel configuration runs the frontend, API, WebSocket hub, and simulator together in a container service. Set a unique `JWT_SECRET` in the Vercel production environment before deploying. The JSON store is container-local and can be lost when the service is replaced; use a managed database and pub/sub before relying on production data or scaling to multiple instances.
+The Vercel configuration runs the frontend, API, WebSocket hub, and simulator together in a container service. Set a unique `JWT_SECRET` and a PostgreSQL `DATABASE_URL` in the Vercel production environment before deploying. Production startup fails if either is missing. Account records are stored in PostgreSQL, so users can sign in across devices and deployments. The live match, predictions, and chat still use the container-local JSON store and can be lost when the service is replaced; use shared durable storage and pub/sub before relying on that data or scaling to multiple instances.
 
 ## Configuration
 
@@ -29,6 +29,7 @@ Set these environment variables before starting the API:
 | --- | --- |
 | `PORT` | API port (default `4000`) |
 | `JWT_SECRET` | Secret used to sign bearer tokens. Set a unique secret outside local development. |
+| `DATABASE_URL` | PostgreSQL connection URL. Required in production for persistent user accounts; without it, local development uses the JSON store. |
 | `ADMIN_EMAIL` | Optional email for the admin account provisioned at startup. |
 | `ADMIN_PASSWORD` | Password for that admin account; use a strong value. |
 | `GEMINI_API_KEY` | Optional Gemini key for asynchronous commentary enrichment and chat moderation. |

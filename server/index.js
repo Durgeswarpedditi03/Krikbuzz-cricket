@@ -6,6 +6,7 @@ import bcrypt from 'bcryptjs'
 import cors from 'cors'
 import express from 'express'
 import jwt from 'jsonwebtoken'
+import { Pool } from 'pg'
 import { WebSocketServer } from 'ws'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -13,9 +14,18 @@ const dataDirectory = process.env.DATA_DIR || path.join(dirname, 'data')
 const dataPath = path.join(dataDirectory, 'store.json')
 const port = Number(process.env.PORT || 4000)
 const jwtSecret = process.env.JWT_SECRET || 'local-development-secret-change-me'
+const databasePool = process.env.DATABASE_URL
+  ? new Pool({ connectionString: process.env.DATABASE_URL })
+  : null
 if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
   throw new Error('JWT_SECRET must be set in production.')
 }
+if (process.env.NODE_ENV === 'production' && !databasePool) {
+  throw new Error('DATABASE_URL must be set in production.')
+}
+databasePool?.on('error', (error) => {
+  console.error('PostgreSQL pool error:', error.message)
+})
 const app = express()
 const server = (await import('node:http')).createServer(app)
 const sockets = new Set()
@@ -117,6 +127,54 @@ if (store.match.innings.some((innings) => innings.number > 2 || innings.runs >= 
   migrated = true
 }
 if (migrated) persist()
+
+function userFromDatabase(row) {
+  return {
+    id: row.id,
+    email: row.email,
+    passwordHash: row.password_hash,
+    name: row.name,
+    role: row.role,
+  }
+}
+
+async function initializeUserPersistence() {
+  if (!databasePool) return
+
+  await databasePool.query(`
+    CREATE TABLE IF NOT EXISTS krikbuzz_users (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      name TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('fan', 'admin')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `)
+
+  for (const user of store.users) {
+    await databasePool.query(`
+      INSERT INTO krikbuzz_users (id, email, password_hash, name, role)
+      VALUES ($1, $2, $3, $4, $5)
+      ON CONFLICT (email) DO NOTHING
+    `, [
+      user.id,
+      user.email.trim().toLowerCase(),
+      user.passwordHash,
+      user.name,
+      user.role === 'admin' ? 'admin' : 'fan',
+    ])
+  }
+
+  const { rows } = await databasePool.query(`
+    SELECT id, email, password_hash, name, role
+    FROM krikbuzz_users
+    ORDER BY created_at, id
+  `)
+  store.users = rows.map(userFromDatabase)
+}
+
+await initializeUserPersistence()
 
 function currentInnings() {
   return store.match.innings[store.match.innings.length - 1]
@@ -735,18 +793,35 @@ app.post('/api/auth/signup', async (request, response) => {
       typeof name !== 'string' || !name.trim()) {
     return response.status(400).json({ error: 'Provide a valid email, a name, and a password with at least 8 characters.' })
   }
-  if (store.users.some((user) => user.email.toLowerCase() === email.toLowerCase())) {
+  const normalizedEmail = email.trim().toLowerCase()
+  if (!databasePool && store.users.some((user) => user.email.toLowerCase() === normalizedEmail)) {
     return response.status(409).json({ error: 'An account with that email already exists.' })
   }
-  const user = {
+  let user = {
     id: randomUUID(),
-    email: email.trim().toLowerCase(),
+    email: normalizedEmail,
     passwordHash: await bcrypt.hash(password, 12),
     name: name.trim(),
     role: 'fan',
   }
+  if (databasePool) {
+    try {
+      const { rows } = await databasePool.query(`
+        INSERT INTO krikbuzz_users (id, email, password_hash, name, role)
+        VALUES ($1, $2, $3, $4, $5)
+        RETURNING id, email, password_hash, name, role
+      `, [user.id, user.email, user.passwordHash, user.name, user.role])
+      user = userFromDatabase(rows[0])
+    } catch (error) {
+      if (error.code === '23505') {
+        return response.status(409).json({ error: 'An account with that email already exists.' })
+      }
+      console.error('Account signup could not be saved:', error.message)
+      return response.status(503).json({ error: 'Account storage is unavailable. Please try again shortly.' })
+    }
+  }
   store.users.push(user)
-  persist()
+  if (!databasePool) persist()
   return response.status(201).json({ token: issueToken(user), user: publicUser(user) })
 })
 
@@ -755,7 +830,22 @@ app.post('/api/auth/login', async (request, response) => {
   if (typeof email !== 'string' || typeof password !== 'string') {
     return response.status(400).json({ error: 'Email and password are required.' })
   }
-  const user = store.users.find((entry) => entry.email === email.trim().toLowerCase())
+  let user
+  if (databasePool) {
+    try {
+      const { rows } = await databasePool.query(`
+        SELECT id, email, password_hash, name, role
+        FROM krikbuzz_users
+        WHERE email = $1
+      `, [email.trim().toLowerCase()])
+      user = rows[0] ? userFromDatabase(rows[0]) : null
+    } catch (error) {
+      console.error('Account login could not reach PostgreSQL:', error.message)
+      return response.status(503).json({ error: 'Account storage is unavailable. Please try again shortly.' })
+    }
+  } else {
+    user = store.users.find((entry) => entry.email === email.trim().toLowerCase())
+  }
   if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
     return response.status(401).json({ error: 'Email or password is incorrect.' })
   }
@@ -928,6 +1018,23 @@ websocketServer.on('connection', (socket, url) => {
 async function bootstrapAdmin() {
   if (!process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD) return
   const email = process.env.ADMIN_EMAIL.trim().toLowerCase()
+  if (databasePool) {
+    const passwordHash = await bcrypt.hash(process.env.ADMIN_PASSWORD, 12)
+    const { rows } = await databasePool.query(`
+      INSERT INTO krikbuzz_users (id, email, password_hash, name, role)
+      VALUES ($1, $2, $3, $4, 'admin')
+      ON CONFLICT (email) DO UPDATE
+      SET password_hash = EXCLUDED.password_hash,
+          name = EXCLUDED.name,
+          role = 'admin'
+      RETURNING id, email, password_hash, name, role
+    `, [randomUUID(), email, passwordHash, 'Match admin'])
+    const user = userFromDatabase(rows[0])
+    const existingIndex = store.users.findIndex((entry) => entry.email === email)
+    if (existingIndex === -1) store.users.push(user)
+    else store.users[existingIndex] = user
+    return
+  }
   const existing = store.users.find((user) => user.email === email)
   if (existing) {
     existing.role = 'admin'

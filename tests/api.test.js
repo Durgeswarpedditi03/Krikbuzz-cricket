@@ -60,10 +60,12 @@ test('API contract, roles, chat limits, ball replay, and WebSocket sequence', as
     ...process.env,
     PORT: String(port),
     DATA_DIR: dataDirectory,
+    NODE_ENV: 'test',
     JWT_SECRET: 'api-contract-test-secret',
     ADMIN_EMAIL: adminEmail,
     ADMIN_PASSWORD: adminPassword,
   }
+  delete environment.DATABASE_URL
   delete environment.GEMINI_API_KEY
   apiProcess = spawn(process.execPath, ['server/index.js'], { cwd: projectRoot, env: environment, stdio: ['ignore', 'ignore', 'pipe'] })
   apiProcess.stderr.setEncoding('utf8')
@@ -90,6 +92,12 @@ test('API contract, roles, chat limits, ball replay, and WebSocket sequence', as
   assert.equal(signup.response.status, 201)
   assert.equal(signup.body.user.role, 'fan')
   const fanToken = signup.body.token
+  const fanLogin = await request('/api/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'fan@example.test', password: 'Matchday2026!' }),
+  })
+  assert.equal(fanLogin.body.user.id, signup.body.user.id)
 
   const openingPrediction = await request('/api/matches/demo/predictions', {
     method: 'POST',
