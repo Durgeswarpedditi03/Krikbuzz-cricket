@@ -17,6 +17,10 @@ For a production build, run `npm run build`, then `npm start`. The API serves th
 
 Run `npm test` for the API contract smoke test. It starts an isolated local API process and removes its temporary data after the test.
 
+## Vercel deployment
+
+The Vercel configuration runs the frontend, API, WebSocket hub, and simulator together in a container service. Set a unique `JWT_SECRET` in the Vercel production environment before deploying. The JSON store is container-local and can be lost when the service is replaced; use a managed database and pub/sub before relying on production data or scaling to multiple instances.
+
 ## Configuration
 
 Set these environment variables before starting the API:

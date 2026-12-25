@@ -13,6 +13,9 @@ const dataDirectory = process.env.DATA_DIR || path.join(dirname, 'data')
 const dataPath = path.join(dataDirectory, 'store.json')
 const port = Number(process.env.PORT || 4000)
 const jwtSecret = process.env.JWT_SECRET || 'local-development-secret-change-me'
+if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
+  throw new Error('JWT_SECRET must be set in production.')
+}
 const app = express()
 const server = (await import('node:http')).createServer(app)
 const sockets = new Set()
