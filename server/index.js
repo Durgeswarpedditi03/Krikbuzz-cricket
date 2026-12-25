@@ -13,6 +13,10 @@ const dirname = path.dirname(fileURLToPath(import.meta.url))
 const dataDirectory = process.env.DATA_DIR || path.join(dirname, 'data')
 const dataPath = path.join(dataDirectory, 'store.json')
 const port = Number(process.env.PORT || 4000)
+const simulatorIntervalMs = Number(process.env.SIMULATOR_INTERVAL_MS || 3000)
+if (!Number.isInteger(simulatorIntervalMs) || simulatorIntervalMs < 1) {
+  throw new Error('SIMULATOR_INTERVAL_MS must be a positive integer.')
+}
 const jwtSecret = process.env.JWT_SECRET || 'local-development-secret-change-me'
 const databasePool = process.env.DATABASE_URL
   ? new Pool({ connectionString: process.env.DATABASE_URL })
@@ -52,6 +56,7 @@ function newMatch(matchNumber, battingTeam) {
   const bowlingTeam = battingTeam === 'IND' ? 'AUS' : 'IND'
   return {
     id: 'demo',
+    instanceId: randomUUID(),
     title: 'The Night Derby',
     venue: 'Wankhede Stadium, Mumbai',
     matchNumber,
@@ -74,7 +79,8 @@ const initialStore = () => ({
 })
 
 fs.mkdirSync(dataDirectory, { recursive: true })
-let store = fs.existsSync(dataPath) ? JSON.parse(fs.readFileSync(dataPath, 'utf8')) : initialStore()
+const hasPersistedStore = fs.existsSync(dataPath)
+let store = hasPersistedStore ? JSON.parse(fs.readFileSync(dataPath, 'utf8')) : initialStore()
 if (!store.match || !Array.isArray(store.balls) || !Array.isArray(store.users)) {
   throw new Error('The persisted match store has an invalid shape.')
 }
@@ -105,9 +111,31 @@ if (!Array.isArray(store.predictions)) {
   store.predictions = []
   migrated = true
 }
+if (!Array.isArray(store.chat)) {
+  store.chat = []
+  migrated = true
+}
 if (!Number.isInteger(store.match.matchNumber) || !store.match.matchNumber) {
   store.match.matchNumber = 1
   migrated = true
+}
+if (!store.match.instanceId) {
+  store.match.instanceId = randomUUID()
+  migrated = true
+}
+for (const prediction of store.predictions) {
+  if (!prediction.matchInstanceId) {
+    prediction.matchInstanceId = store.match.instanceId
+    migrated = true
+  }
+  if (!prediction.matchNumber) {
+    prediction.matchNumber = store.match.matchNumber
+    migrated = true
+  }
+  if (!prediction.status) {
+    prediction.status = prediction.points === null ? 'pending' : 'scored'
+    migrated = true
+  }
 }
 if (!Number.isInteger(store.nextBallSeq)) {
   store.nextBallSeq = store.balls.length ? store.balls[store.balls.length - 1].seq + 1 : 1
@@ -176,6 +204,184 @@ async function initializeUserPersistence() {
 
 await initializeUserPersistence()
 
+async function initializeChatPersistence() {
+  if (!databasePool) return
+
+  await databasePool.query(`
+    CREATE TABLE IF NOT EXISTS krikbuzz_chat_messages (
+      id TEXT PRIMARY KEY,
+      match_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      user_name TEXT NOT NULL,
+      text TEXT NOT NULL CHECK (char_length(text) BETWEEN 1 AND 280),
+      created_at TIMESTAMPTZ NOT NULL
+    )
+  `)
+  await databasePool.query(`
+    CREATE INDEX IF NOT EXISTS krikbuzz_chat_match_created_idx
+    ON krikbuzz_chat_messages (match_id, created_at DESC, id DESC)
+  `)
+  await databasePool.query(`
+    CREATE INDEX IF NOT EXISTS krikbuzz_chat_user_created_idx
+    ON krikbuzz_chat_messages (user_id, created_at DESC)
+  `)
+
+  for (const message of store.chat) {
+    await databasePool.query(`
+      INSERT INTO krikbuzz_chat_messages (id, match_id, user_id, user_name, text, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6)
+      ON CONFLICT (id) DO NOTHING
+    `, [message.id, store.match.id, message.userId, message.name, message.text, message.createdAt])
+  }
+}
+
+await initializeChatPersistence()
+
+function predictionFromDatabase(row) {
+  return {
+    id: row.id,
+    matchInstanceId: row.match_instance_id,
+    matchNumber: Number(row.match_number),
+    userId: row.user_id,
+    name: row.user_name,
+    innings: Number(row.innings),
+    over: Number(row.over_number),
+    bucket: row.bucket,
+    points: row.points === null ? null : Number(row.points),
+    actualBucket: row.actual_bucket,
+    status: row.status,
+    createdAt: new Date(row.created_at).toISOString(),
+  }
+}
+
+async function initializePredictionPersistence() {
+  if (!databasePool) return
+
+  await databasePool.query(`
+    CREATE TABLE IF NOT EXISTS krikbuzz_predictions (
+      id TEXT PRIMARY KEY,
+      match_instance_id TEXT NOT NULL,
+      match_number INTEGER NOT NULL,
+      user_id TEXT NOT NULL,
+      user_name TEXT NOT NULL,
+      innings INTEGER NOT NULL CHECK (innings > 0),
+      over_number INTEGER NOT NULL CHECK (over_number > 0),
+      bucket TEXT NOT NULL CHECK (bucket IN ('0-5', '6-10', '11+')),
+      points INTEGER,
+      actual_bucket TEXT,
+      status TEXT NOT NULL CHECK (status IN ('pending', 'scored', 'void')),
+      created_at TIMESTAMPTZ NOT NULL,
+      UNIQUE (match_instance_id, innings, over_number, user_id)
+    )
+  `)
+
+  const archivedPredictions = store.matchHistory.flatMap((match) => (match.predictions || []).map((prediction) => ({
+    ...prediction,
+    matchInstanceId: prediction.matchInstanceId || match.matchInstanceId || `legacy-${match.matchNumber}`,
+    matchNumber: match.matchNumber,
+    status: prediction.status || (prediction.points === null ? 'pending' : 'scored'),
+  })))
+  const currentPredictions = store.predictions.map((prediction) => ({
+    ...prediction,
+    matchInstanceId: prediction.matchInstanceId || store.match.instanceId,
+    matchNumber: prediction.matchNumber || store.match.matchNumber,
+    status: prediction.status || (prediction.points === null ? 'pending' : 'scored'),
+  }))
+  for (const prediction of [...archivedPredictions, ...currentPredictions]) {
+    await databasePool.query(`
+      INSERT INTO krikbuzz_predictions (
+        id, match_instance_id, match_number, user_id, user_name,
+        innings, over_number, bucket, points, actual_bucket, status, created_at
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+      ON CONFLICT DO NOTHING
+    `, [
+      prediction.id,
+      prediction.matchInstanceId,
+      prediction.matchNumber,
+      prediction.userId,
+      prediction.name,
+      prediction.innings,
+      prediction.over,
+      prediction.bucket,
+      prediction.points,
+      prediction.actualBucket || null,
+      prediction.status,
+      prediction.createdAt || new Date().toISOString(),
+    ])
+  }
+
+  const { rows: [latestMatch] } = await databasePool.query(`
+    SELECT COALESCE(MAX(match_number), 0) AS match_number
+    FROM krikbuzz_predictions
+  `)
+  const latestMatchNumber = Number(latestMatch.match_number)
+  if (!hasPersistedStore && latestMatchNumber >= store.match.matchNumber) {
+    const nextMatchNumber = latestMatchNumber + 1
+    store.match = newMatch(nextMatchNumber, nextMatchNumber % 2 === 0 ? 'AUS' : 'IND')
+    store.balls = []
+    store.predictions = []
+  }
+
+  await databasePool.query(`
+    UPDATE krikbuzz_predictions
+    SET status = 'void'
+    WHERE status = 'pending' AND match_instance_id <> $1
+  `, [store.match.instanceId])
+
+  const { rows } = await databasePool.query(`
+    SELECT id, match_instance_id, match_number, user_id, user_name,
+           innings, over_number, bucket, points, actual_bucket, status, created_at
+    FROM krikbuzz_predictions
+    WHERE match_instance_id = $1
+    ORDER BY created_at
+  `, [store.match.instanceId])
+  store.predictions = rows.map(predictionFromDatabase)
+  if (!hasPersistedStore) persist()
+}
+
+await initializePredictionPersistence()
+
+const pendingPredictionScoreWrites = new Map()
+const failedPredictionScoreWrites = new Map()
+
+async function persistPredictionScores(matchInstanceId, innings, over, actualBucket) {
+  const key = `${matchInstanceId}:${innings}:${over}`
+  const write = databasePool.query(`
+    UPDATE krikbuzz_predictions
+    SET points = CASE
+          WHEN bucket = $4 THEN 10
+          WHEN (bucket = '0-5' AND $4 = '6-10')
+            OR (bucket = '6-10' AND $4 IN ('0-5', '11+'))
+            OR (bucket = '11+' AND $4 = '6-10') THEN 3
+          ELSE 0
+        END,
+        actual_bucket = $4,
+        status = 'scored'
+    WHERE match_instance_id = $1
+      AND innings = $2
+      AND over_number = $3
+      AND status = 'pending'
+  `, [matchInstanceId, innings, over, actualBucket])
+  pendingPredictionScoreWrites.set(key, write)
+  try {
+    await write
+    failedPredictionScoreWrites.delete(key)
+  } catch (error) {
+    failedPredictionScoreWrites.set(key, { matchInstanceId, innings, over, actualBucket })
+    throw error
+  } finally {
+    pendingPredictionScoreWrites.delete(key)
+  }
+}
+
+async function ensurePredictionScoresPersisted() {
+  await Promise.all(pendingPredictionScoreWrites.values())
+  for (const failed of failedPredictionScoreWrites.values()) {
+    await persistPredictionScores(failed.matchInstanceId, failed.innings, failed.over, failed.actualBucket)
+  }
+}
+
 function currentInnings() {
   return store.match.innings[store.match.innings.length - 1]
 }
@@ -222,18 +428,34 @@ function issueToken(user) {
   return jwt.sign({ sub: user.id, role: user.role }, jwtSecret, { expiresIn: '7d' })
 }
 
-function requireAuth(request, response, next) {
+async function requireAuth(request, response, next) {
   const match = request.headers.authorization?.match(/^Bearer (.+)$/i)
   if (!match) return response.status(401).json({ error: 'Sign in to continue.' })
+  let payload
   try {
-    const payload = jwt.verify(match[1], jwtSecret)
-    const user = store.users.find((entry) => entry.id === payload.sub)
-    if (!user) return response.status(401).json({ error: 'Your session is no longer valid.' })
-    request.user = user
-    return next()
+    payload = jwt.verify(match[1], jwtSecret)
   } catch {
     return response.status(401).json({ error: 'Your session is invalid or expired.' })
   }
+  let user
+  if (databasePool) {
+    try {
+      const { rows } = await databasePool.query(`
+        SELECT id, email, password_hash, name, role
+        FROM krikbuzz_users
+        WHERE id = $1
+      `, [payload.sub])
+      user = rows[0] ? userFromDatabase(rows[0]) : null
+    } catch (error) {
+      console.error('Could not validate account session:', error.message)
+      return response.status(503).json({ error: 'Account storage is unavailable. Please try again shortly.' })
+    }
+  } else {
+    user = store.users.find((entry) => entry.id === payload.sub)
+  }
+  if (!user) return response.status(401).json({ error: 'Your session is no longer valid.' })
+  request.user = user
+  return next()
 }
 
 function requireAdmin(request, response, next) {
@@ -319,11 +541,20 @@ function scorePredictions(inningsNumber, overNumber, force = false) {
   const buckets = ['0-5', '6-10', '11+']
   let updated = false
   for (const prediction of store.predictions) {
-    if (prediction.innings !== inningsNumber || prediction.over !== overNumber || prediction.points !== null) continue
+    if (prediction.matchInstanceId !== store.match.instanceId ||
+        prediction.innings !== inningsNumber ||
+        prediction.over !== overNumber ||
+        prediction.status !== 'pending' ||
+        prediction.points !== null) continue
     const distance = Math.abs(buckets.indexOf(prediction.bucket) - buckets.indexOf(actual))
     prediction.points = distance === 0 ? 10 : distance === 1 ? 3 : 0
     prediction.actualBucket = actual
+    prediction.status = 'scored'
     updated = true
+  }
+  if (databasePool) {
+    void persistPredictionScores(store.match.instanceId, inningsNumber, overNumber, actual)
+      .catch((error) => console.error('Prediction scoring remains pending in PostgreSQL:', error.message))
   }
   return updated
 }
@@ -357,6 +588,7 @@ function startNextMatch() {
   const { match, balls, predictions } = store
   store.matchHistory.push({
     matchNumber: match.matchNumber,
+    matchInstanceId: match.instanceId,
     status: match.status,
     winner: match.winner,
     result: match.result,
@@ -860,7 +1092,7 @@ app.get('/api/matches/:id/balls', validMatch, (request, response) => {
   return response.json({ balls: store.balls.filter((ball) => ball.seq > since) })
 })
 
-app.post('/api/matches/:id/predictions', requireAuth, validMatch, (request, response) => {
+app.post('/api/matches/:id/predictions', requireAuth, validMatch, async (request, response) => {
   const { innings, over, bucket } = request.body || {}
   if (!Number.isInteger(innings) || !Number.isInteger(over) || !['0-5', '6-10', '11+'].includes(bucket)) {
     return response.status(400).json({ error: 'Provide innings, over, and a valid runs bucket.' })
@@ -878,27 +1110,149 @@ app.post('/api/matches/:id/predictions', requireAuth, validMatch, (request, resp
   if (store.match.startedOvers.includes(overKey(innings, over))) {
     return response.status(409).json({ error: 'This over has started; predictions are locked.' })
   }
-  if (store.predictions.some((prediction) => prediction.userId === request.user.id && prediction.innings === innings && prediction.over === over)) {
+  if (!databasePool && store.predictions.some((prediction) =>
+    prediction.matchInstanceId === store.match.instanceId &&
+    prediction.userId === request.user.id &&
+    prediction.innings === innings &&
+    prediction.over === over
+  )) {
     return response.status(409).json({ error: 'You already predicted this over.' })
   }
   const prediction = {
     id: randomUUID(),
+    matchInstanceId: store.match.instanceId,
+    matchNumber: store.match.matchNumber,
     userId: request.user.id,
     name: request.user.name,
     innings,
     over,
     bucket,
     points: null,
+    actualBucket: null,
+    status: 'pending',
     createdAt: new Date().toISOString(),
   }
+  if (databasePool) {
+    try {
+      await databasePool.query(`
+        INSERT INTO krikbuzz_predictions (
+          id, match_instance_id, match_number, user_id, user_name,
+          innings, over_number, bucket, points, actual_bucket, status, created_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+      `, [
+        prediction.id,
+        prediction.matchInstanceId,
+        prediction.matchNumber,
+        prediction.userId,
+        prediction.name,
+        prediction.innings,
+        prediction.over,
+        prediction.bucket,
+        prediction.points,
+        prediction.actualBucket,
+        prediction.status,
+        prediction.createdAt,
+      ])
+    } catch (error) {
+      if (error.code === '23505') {
+        return response.status(409).json({ error: 'You already predicted this over.' })
+      }
+      console.error('Could not save prediction:', error.message)
+      return response.status(503).json({ error: 'Prediction storage is unavailable. Please try again shortly.' })
+    }
+  }
   store.predictions.push(prediction)
-  persist()
+  if (!databasePool) persist()
   return response.status(201).json({ prediction })
 })
 
-app.get('/api/matches/:id/leaderboard', validMatch, (_request, response) => {
+app.get('/api/matches/:id/predictions/mine', requireAuth, validMatch, async (request, response) => {
+  try {
+    if (databasePool) {
+      await ensurePredictionScoresPersisted()
+      const [history, totals] = await Promise.all([
+        databasePool.query(`
+          SELECT id, match_instance_id, match_number, user_id, user_name,
+                 innings, over_number, bucket, points, actual_bucket, status, created_at
+          FROM krikbuzz_predictions
+          WHERE user_id = $1
+          ORDER BY created_at DESC, id DESC
+          LIMIT 30
+        `, [request.user.id]),
+        databasePool.query(`
+          SELECT
+            COALESCE(SUM(points) FILTER (WHERE status = 'scored'), 0)::integer AS total_points,
+            COUNT(*) FILTER (WHERE status = 'scored')::integer AS scored_count,
+            COUNT(*) FILTER (WHERE status = 'pending')::integer AS pending_count
+          FROM krikbuzz_predictions
+          WHERE user_id = $1
+        `, [request.user.id]),
+      ])
+      const [summary] = totals.rows
+      return response.json({
+        totalPoints: Number(summary.total_points),
+        scoredCount: Number(summary.scored_count),
+        pendingCount: Number(summary.pending_count),
+        predictions: history.rows.map(predictionFromDatabase),
+      })
+    }
+
+    const history = [
+      ...store.matchHistory.flatMap((match) => (match.predictions || []).map((prediction) => ({
+        ...prediction,
+        matchNumber: match.matchNumber,
+        status: prediction.status || (prediction.points === null ? 'pending' : 'scored'),
+      }))),
+      ...store.predictions,
+    ].filter((prediction) => prediction.userId === request.user.id)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+    return response.json({
+      totalPoints: history.reduce((total, prediction) => total + (prediction.status === 'scored' ? prediction.points || 0 : 0), 0),
+      scoredCount: history.filter((prediction) => prediction.status === 'scored').length,
+      pendingCount: history.filter((prediction) => prediction.status === 'pending').length,
+      predictions: history.slice(0, 30),
+    })
+  } catch (error) {
+    console.error('Could not load prediction history:', error.message)
+    return response.status(503).json({ error: 'Prediction history is temporarily unavailable.' })
+  }
+})
+
+app.get('/api/matches/:id/leaderboard', validMatch, async (_request, response) => {
+  if (databasePool) {
+    try {
+      await ensurePredictionScoresPersisted()
+      const { rows } = await databasePool.query(`
+        SELECT user_id AS "userId",
+               MAX(user_name) AS name,
+               COALESCE(SUM(points) FILTER (WHERE status = 'scored'), 0)::integer AS points,
+               COUNT(*) FILTER (WHERE status = 'scored')::integer AS predictions,
+               COUNT(*) FILTER (WHERE status = 'pending')::integer AS pending_predictions
+        FROM krikbuzz_predictions
+        WHERE status IN ('scored', 'pending')
+        GROUP BY user_id
+        ORDER BY points DESC, predictions DESC, pending_predictions DESC
+      `)
+      const leaderboard = rows.map((entry, index) => ({
+        rank: index + 1,
+        ...entry,
+        pendingPredictions: entry.pending_predictions,
+      }))
+      return response.json({ leaderboard })
+    } catch (error) {
+      console.error('Could not load prediction leaderboard:', error.message)
+      return response.status(503).json({ error: 'Prediction leaderboard is temporarily unavailable.' })
+    }
+  }
+
   const ranked = new Map()
-  for (const prediction of store.predictions) {
+  const allPredictions = [
+    ...store.matchHistory.flatMap((match) => match.predictions || []),
+    ...store.predictions,
+  ]
+  for (const prediction of allPredictions) {
+    if (prediction.status === 'void') continue
     const entry = ranked.get(prediction.userId) || {
       userId: prediction.userId,
       name: prediction.name,
@@ -922,8 +1276,10 @@ app.post('/api/matches/:id/chat', requireAuth, validMatch, async (request, respo
   if (typeof text !== 'string' || !text.trim() || text.trim().length > 280) {
     return response.status(400).json({ error: 'Chat messages must be between 1 and 280 characters.' })
   }
-  const recentMessages = store.chat.filter((message) => message.userId === request.user.id && Date.now() - Date.parse(message.createdAt) < 10000)
-  if (recentMessages.length >= 5) return response.status(429).json({ error: 'Slow down — you can send 5 messages every 10 seconds.' })
+  if (!databasePool) {
+    const recentMessages = store.chat.filter((message) => message.userId === request.user.id && Date.now() - Date.parse(message.createdAt) < 10000)
+    if (recentMessages.length >= 5) return response.status(429).json({ error: 'Slow down — you can send 5 messages every 10 seconds.' })
+  }
   let abusive
   try {
     abusive = await isAbusive(text.trim())
@@ -939,14 +1295,75 @@ app.post('/api/matches/:id/chat', requireAuth, validMatch, async (request, respo
     text: text.trim(),
     createdAt: new Date().toISOString(),
   }
+  if (databasePool) {
+    let client
+    let transactionOpen = false
+    try {
+      client = await databasePool.connect()
+      await client.query('BEGIN')
+      transactionOpen = true
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`krikbuzz-chat:${request.user.id}`])
+      const { rows: [rate] } = await client.query(`
+        SELECT COUNT(*)::integer AS count
+        FROM krikbuzz_chat_messages
+        WHERE user_id = $1 AND created_at > NOW() - INTERVAL '10 seconds'
+      `, [request.user.id])
+      if (rate.count >= 5) {
+        await client.query('ROLLBACK')
+        transactionOpen = false
+        return response.status(429).json({ error: 'Slow down — you can send 5 messages every 10 seconds.' })
+      }
+      const { rows: [savedMessage] } = await client.query(`
+        INSERT INTO krikbuzz_chat_messages (id, match_id, user_id, user_name, text, created_at)
+        VALUES ($1, $2, $3, $4, $5, NOW())
+        RETURNING created_at
+      `, [message.id, store.match.id, message.userId, message.name, message.text])
+      message.createdAt = new Date(savedMessage.created_at).toISOString()
+      await client.query('COMMIT')
+      transactionOpen = false
+    } catch (error) {
+      if (transactionOpen) {
+        try {
+          await client.query('ROLLBACK')
+        } catch (rollbackError) {
+          console.error('Could not roll back chat transaction:', rollbackError.message)
+        }
+      }
+      console.error('Could not save chat message:', error.message)
+      return response.status(503).json({ error: 'Chat storage is temporarily unavailable. Please try again shortly.' })
+    } finally {
+      client?.release()
+    }
+  }
   store.chat.push(message)
   if (store.chat.length > 500) store.chat = store.chat.slice(-500)
-  persist()
+  if (!databasePool) persist()
   sendToMatch(store.match.id, { type: 'chat', message })
   return response.status(201).json({ message })
 })
 
-app.get('/api/matches/:id/chat', validMatch, (_request, response) => {
+app.get('/api/matches/:id/chat', validMatch, async (_request, response) => {
+  if (databasePool) {
+    try {
+      const { rows } = await databasePool.query(`
+        SELECT id, "userId", name, text, "createdAt"
+        FROM (
+          SELECT id, user_id AS "userId", user_name AS name, text, created_at AS "createdAt"
+          FROM krikbuzz_chat_messages
+          WHERE match_id = $1
+          ORDER BY created_at DESC, id DESC
+          LIMIT 50
+        ) recent
+        ORDER BY "createdAt", id
+      `, [store.match.id])
+      return response.json({
+        messages: rows.map((message) => ({ ...message, createdAt: new Date(message.createdAt).toISOString() })),
+      })
+    } catch (error) {
+      console.error('Could not load chat messages:', error.message)
+      return response.status(503).json({ error: 'Chat history is temporarily unavailable.' })
+    }
+  }
   return response.json({ messages: store.chat.slice(-50) })
 })
 
@@ -1054,4 +1471,4 @@ async function bootstrapAdmin() {
 await bootstrapAdmin()
 server.listen(port, () => console.log(`Krikbuzz API and WebSocket hub listening on http://localhost:${port}`))
 if (store.match.status === 'completed') setTimeout(startNextMatch, matchBreakMs)
-setInterval(createBall, 3000)
+setInterval(createBall, simulatorIntervalMs)

@@ -15,11 +15,11 @@ Open `http://localhost:5173`. The API listens on `http://localhost:4000`; Vite p
 
 For a production build, run `npm run build`, then `npm start`. The API serves the generated `dist` frontend when it exists, as well as the API contract at `/api/health`.
 
-Run `npm test` for the API contract smoke test. It starts an isolated local API process and removes its temporary data after the test.
+Run `npm test` for the API contract smoke test. It starts an isolated local API process and removes its temporary data after the test. Set `TEST_DATABASE_URL` to a disposable PostgreSQL database to run the restart-persistence integration test.
 
 ## Vercel deployment
 
-The Vercel configuration runs the frontend, API, WebSocket hub, and simulator together in a container service. Set a unique `JWT_SECRET` and a PostgreSQL `DATABASE_URL` in the Vercel production environment before deploying. Production startup fails if either is missing. Account records are stored in PostgreSQL, so users can sign in across devices and deployments. The live match, predictions, and chat still use the container-local JSON store and can be lost when the service is replaced; use shared durable storage and pub/sub before relying on that data or scaling to multiple instances.
+The Vercel configuration runs the frontend, API, WebSocket hub, and simulator together in a container service. Set a unique `JWT_SECRET` and a PostgreSQL `DATABASE_URL` in the Vercel production environment before deploying. Production startup fails if either is missing. Accounts, prediction results, and fan chat messages are stored in PostgreSQL, so they remain available across sign-ins, browser sessions, and service restarts. The fan leaderboard ranks scored predictions across matches. Live match state and balls still use the container-local JSON store and can reset when the service is replaced; use shared durable match storage and pub/sub before scaling to multiple instances.
 
 ## Configuration
 
@@ -29,7 +29,7 @@ Set these environment variables before starting the API:
 | --- | --- |
 | `PORT` | API port (default `4000`) |
 | `JWT_SECRET` | Secret used to sign bearer tokens. Set a unique secret outside local development. |
-| `DATABASE_URL` | PostgreSQL connection URL. Required in production for persistent user accounts; without it, local development uses the JSON store. |
+| `DATABASE_URL` | PostgreSQL connection URL. Required in production for persistent accounts, predictions, and fan chat; without it, local development uses the JSON store. |
 | `ADMIN_EMAIL` | Optional email for the admin account provisioned at startup. |
 | `ADMIN_PASSWORD` | Password for that admin account; use a strong value. |
 | `GEMINI_API_KEY` | Optional Gemini key for asynchronous commentary enrichment and chat moderation. |
@@ -45,13 +45,14 @@ Without a Gemini key, the match still runs: commentary is generated from the del
 - `GET /api/matches/:id/balls?since=<seq>`
 - `WS /ws?matchId=demo&since=<seq>`
 - `POST /api/matches/:id/predictions` `{ "innings", "over", "bucket" }`
+- `GET /api/matches/:id/predictions/mine` (bearer token required)
 - `GET /api/matches/:id/leaderboard`
 - `POST /api/matches/:id/chat` `{ "text" }`
 - `GET /api/matches/:id/chat`
 - `POST /api/matches/:id/ask` `{ "question" }`
 - `POST /api/matches/:id/simulate` (admin bearer token only)
 
-WebSocket clients receive missed balls in increasing sequence order before joining the live fan-out. Sequence numbers continue across the demo's successive matches. Each ball is stored before broadcast; AI commentary enrichment, when configured, is asynchronous and never holds up delivery fan-out. Chat accepts five messages per user in any rolling ten-second window. Fans predict the next over's runs bucket; once that over ends, the leaderboard awards 10 points for an exact bucket and 3 for an adjacent bucket. Pending predictions appear on the board with zero points until scored.
+WebSocket clients receive missed balls in increasing sequence order before joining the live fan-out. Sequence numbers continue across the demo's successive matches. Each ball is stored before broadcast; AI commentary enrichment, when configured, is asynchronous and never holds up delivery fan-out. Chat accepts five messages per user in any rolling ten-second window and its latest 50 messages reload from PostgreSQL. Fans predict the next over's runs bucket; once that over ends, the leaderboard awards 10 points for an exact bucket and 3 for an adjacent bucket. The all-time leaderboard and signed-in fans' **My Predictions** history are backed by PostgreSQL.
 
 ## Scaling notes
 

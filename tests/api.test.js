@@ -105,6 +105,11 @@ test('API contract, roles, chat limits, ball replay, and WebSocket sequence', as
     body: JSON.stringify({ innings: 1, over: 1, bucket: '0-5' }),
   })
   assert.equal(openingPrediction.response.status, 201)
+  const pendingHistory = await request('/api/matches/demo/predictions/mine', {
+    headers: { authorization: `Bearer ${fanToken}` },
+  })
+  assert.equal(pendingHistory.body.pendingCount, 1)
+  assert.equal(pendingHistory.body.predictions[0].status, 'pending')
   const pendingLeaderboard = await request('/api/matches/demo/leaderboard')
   assert.deepEqual(pendingLeaderboard.body.leaderboard[0], {
     rank: 1,
@@ -142,6 +147,9 @@ test('API contract, roles, chat limits, ball replay, and WebSocket sequence', as
     body: JSON.stringify({ text: 'One too many' }),
   })
   assert.equal(rateLimited.response.status, 429)
+  const chatHistory = await request('/api/matches/demo/chat')
+  assert.equal(chatHistory.body.messages.length, 5)
+  assert.equal(chatHistory.body.messages[0].text, 'Cheering for the team 0')
 
   const adminLogin = await request('/api/auth/login', {
     method: 'POST',
@@ -243,6 +251,14 @@ test('API contract, roles, chat limits, ball replay, and WebSocket sequence', as
   const scoredLeaderboard = await request('/api/matches/demo/leaderboard')
   assert.equal(scoredLeaderboard.body.leaderboard[0].pendingPredictions, 0)
   assert.equal(scoredLeaderboard.body.leaderboard[0].predictions, 1)
+  const scoredHistory = await request('/api/matches/demo/predictions/mine', {
+    headers: { authorization: `Bearer ${fanToken}` },
+  })
+  assert.equal(scoredHistory.body.scoredCount, 1)
+  assert.equal(scoredHistory.body.pendingCount, 0)
+  assert.equal(scoredHistory.body.totalPoints, scoredLeaderboard.body.leaderboard[0].points)
+  assert.equal(scoredHistory.body.predictions[0].status, 'scored')
+  assert.ok([0, 3, 10].includes(scoredHistory.body.predictions[0].points))
 
   let nextMatch
   const restartDeadline = Date.now() + 15000
@@ -270,5 +286,9 @@ test('API contract, roles, chat limits, ball replay, and WebSocket sequence', as
   assert.ok(nextMatchBalls.body.balls.length, 'the new match should resume the live ball feed')
   assert.ok(nextMatchBalls.body.balls.every((ball) => ball.matchNumber === nextMatch.matchNumber))
   assert.ok(nextMatchBalls.body.balls.every((ball, index, balls) => index === 0 || balls[index - 1].seq < ball.seq))
-  assert.deepEqual((await request('/api/matches/demo/leaderboard')).body.leaderboard, [])
+  const nextMatchLeaderboard = await request('/api/matches/demo/leaderboard')
+  assert.equal(nextMatchLeaderboard.body.leaderboard.length, 1)
+  assert.equal(nextMatchLeaderboard.body.leaderboard[0].userId, signup.body.user.id)
+  assert.equal(nextMatchLeaderboard.body.leaderboard[0].points, scoredLeaderboard.body.leaderboard[0].points)
+  assert.equal((await request('/api/matches/demo/chat')).body.messages.length, 5)
 })

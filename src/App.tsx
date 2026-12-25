@@ -44,6 +44,22 @@ type Match = {
 type ChatMessage = { id: string; userId: string; name: string; text: string; createdAt: string }
 type Leader = { rank: number; userId: string; name: string; points: number; predictions: number; pendingPredictions: number }
 type PredictionBucket = '0-5' | '6-10' | '11+'
+type MyPrediction = {
+  id: string
+  matchNumber: number
+  innings: number
+  over: number
+  bucket: PredictionBucket
+  points: number | null
+  actualBucket: PredictionBucket | null
+  status: 'pending' | 'scored' | 'void'
+}
+type MyPredictionHistory = {
+  totalPoints: number
+  scoredCount: number
+  pendingCount: number
+  predictions: MyPrediction[]
+}
 
 const API = '/api'
 const buckets: PredictionBucket[] = ['0-5', '6-10', '11+']
@@ -68,6 +84,8 @@ function App() {
   const [match, setMatch] = useState<Match | null>(null)
   const [balls, setBalls] = useState<Ball[]>([])
   const [leaders, setLeaders] = useState<Leader[]>([])
+  const [myPredictions, setMyPredictions] = useState<MyPredictionHistory | null>(null)
+  const [predictionHistoryOpen, setPredictionHistoryOpen] = useState(false)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [user, setUser] = useState<User | null>(() => savedUser ? JSON.parse(savedUser) as User : null)
   const [token, setToken] = useState<string | undefined>(savedToken || undefined)
@@ -88,11 +106,34 @@ function App() {
     .sort((a, b) => b - a)
     .slice(0, 2)
   const historyBalls = inningsBalls.filter((ball) => previousOvers.includes(ball.over))
+  const currentPredictionOver = Math.floor((match?.legalBalls || 0) / 6) + 1
+  const currentUserPrediction = myPredictions?.predictions.find((prediction) =>
+    prediction.matchNumber === match?.matchNumber &&
+    prediction.innings === match?.innings &&
+    prediction.over === currentPredictionOver &&
+    prediction.status !== 'void'
+  )
 
   const refreshLeaderboard = useCallback(async (matchId: string) => {
     const leaderboard = await api<{ leaderboard: Leader[] }>(`/matches/${matchId}/leaderboard`)
     setLeaders(leaderboard.leaderboard)
   }, [])
+
+  const refreshMyPredictions = useCallback(async (matchId: string) => {
+    if (!token) {
+      setMyPredictions(null)
+      return
+    }
+    const history = await api<MyPredictionHistory>(`/matches/${matchId}/predictions/mine`, {}, token)
+    setMyPredictions(history)
+  }, [token])
+
+  const refreshPredictionData = useCallback(async (matchId: string) => {
+    await Promise.all([
+      refreshLeaderboard(matchId),
+      refreshMyPredictions(matchId),
+    ])
+  }, [refreshLeaderboard, refreshMyPredictions])
 
   const refreshChat = useCallback(async (matchId: string) => {
     const chat = await api<{ messages: ChatMessage[] }>(`/matches/${matchId}/chat`)
@@ -135,6 +176,20 @@ function App() {
   }, [refreshSidebars])
 
   useEffect(() => {
+    let active = true
+    if (!token) {
+      setMyPredictions(null)
+      return () => { active = false }
+    }
+    void api<MyPredictionHistory>('/matches/demo/predictions/mine', {}, token)
+      .then((history) => { if (active) setMyPredictions(history) })
+      .catch((historyError) => {
+        if (active) setError(historyError instanceof Error ? historyError.message : 'Could not load your prediction scores.')
+      })
+    return () => { active = false }
+  }, [token])
+
+  useEffect(() => {
     if (!booted) return
     let socket: WebSocket | undefined
     let retryTimer: number | undefined
@@ -168,6 +223,9 @@ function App() {
           void refreshMatch().catch((refreshError) => setError(refreshError.message))
           if (newMatchStarted || incoming.leaderboardChanged) {
             void refreshLeaderboard('demo').catch((refreshError) => setError(refreshError.message))
+            if (incoming.leaderboardChanged && token) {
+              void refreshMyPredictions('demo').catch((historyError) => setError(historyError.message))
+            }
           }
         } else if (payload.type === 'commentary') {
           setBalls((current) => current.map((ball) => ball.seq === payload.seq ? { ...ball, commentary: payload.commentary } : ball))
@@ -189,7 +247,7 @@ function App() {
       if (retryTimer) window.clearTimeout(retryTimer)
       socket?.close()
     }
-  }, [booted, refreshChat, refreshLeaderboard, refreshMatch])
+  }, [booted, refreshChat, refreshLeaderboard, refreshMatch, refreshMyPredictions, token])
 
   async function submitAuth(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -206,6 +264,7 @@ function App() {
       setToken(result.token)
       setUser(result.user)
       setAuthOpen(false)
+      void refreshSidebars('demo').catch((refreshError) => setError(refreshError.message))
     } catch (authError) {
       setError(authError instanceof Error ? authError.message : 'Could not authenticate.')
     }
@@ -216,6 +275,9 @@ function App() {
     localStorage.removeItem('krikbuzz-user')
     setToken(undefined)
     setUser(null)
+    setMyPredictions(null)
+    setPredictionHistoryOpen(false)
+    void refreshSidebars('demo').catch((refreshError) => setError(refreshError.message))
   }
 
   async function simulateBall() {
@@ -295,11 +357,33 @@ function App() {
         </section>
 
         <aside className="right-rail">
-          <PredictionCard match={match} token={token} askSignIn={askSignIn} onError={setError} onRefresh={() => match && refreshLeaderboard(match.id)} />
+          <PredictionCard match={match} token={token} existingPrediction={currentUserPrediction} askSignIn={askSignIn} onError={setError} onRefresh={() => {
+            if (match) void refreshPredictionData(match.id).catch((refreshError) => setError(refreshError.message))
+          }} />
           <section className="panel leaderboard-panel" aria-labelledby="leader-title">
-            <div className="compact-head"><div><span className="section-kicker">READ THE GAME</span><h2 id="leader-title">Fan leaderboard</h2></div><span className="trophy">✳</span></div>
+            <div className="compact-head"><div><span className="section-kicker">ALL-TIME STANDINGS</span><h2 id="leader-title">Fan leaderboard</h2></div><span className="trophy">✳</span></div>
             {leaders.length ? <ol className="leader-list">{leaders.slice(0, 4).map((entry) => <li key={entry.rank}><span className={`leader-rank rank-${entry.rank}`}>{String(entry.rank).padStart(2, '0')}</span><span className="leader-avatar">{entry.name.slice(0, 1).toUpperCase()}</span><span className="leader-name">{entry.name}{user?.id === entry.userId && <small> YOU</small>}</span><span className="leader-score"><b>{entry.points}</b><small>PTS</small><small>{entry.predictions} SCORED · {entry.pendingPredictions} PENDING</small></span></li>)}</ol> : <div className="leader-empty"><span>◎</span><p>Predict the next over to join the board.</p><small>Your entry appears now; points post when that over ends.</small></div>}
             <div className="points-note"><span>✦</span> 10 pts exact <i>·</i> 3 pts one bucket away</div>
+            <button className="prediction-history-toggle" type="button" aria-expanded={Boolean(user && predictionHistoryOpen)} onClick={() => {
+              if (!user) {
+                askSignIn()
+                return
+              }
+              setPredictionHistoryOpen((open) => !open)
+            }}>
+              <span><small>MY PREDICTIONS</small><b>{user ? 'See your picks and results' : 'Sign in to check your scores'}</b></span>
+              <strong>{user ? `${myPredictions?.totalPoints ?? 0} PTS` : '↗'}</strong>
+              <i aria-hidden="true">{predictionHistoryOpen ? '−' : '+'}</i>
+            </button>
+            {user && predictionHistoryOpen && <section className="prediction-history" aria-label="Your prediction history" aria-live="polite">
+              {myPredictions ? <>
+                <p className="prediction-history-summary">{myPredictions.scoredCount} scored <i>·</i> {myPredictions.pendingCount} pending</p>
+                {myPredictions.predictions.length ? <ol>{myPredictions.predictions.map((prediction) => <li key={prediction.id}>
+                  <span><b>Match {String(prediction.matchNumber).padStart(2, '0')} · Innings {prediction.innings} · Over {String(prediction.over).padStart(2, '0')}</b><small>You picked {prediction.bucket}{prediction.actualBucket ? ` · Actual ${prediction.actualBucket}` : ''}</small></span>
+                  <strong className={`prediction-history-result ${prediction.status}`}>{prediction.status === 'scored' ? `+${prediction.points} pts` : prediction.status === 'pending' ? 'PENDING' : 'NO SCORE'}</strong>
+                </li>)}</ol> : <p className="prediction-history-empty">No predictions yet. Pick a runs bucket before the next over starts.</p>}
+              </> : <p className="prediction-history-empty">Loading your prediction scores...</p>}
+            </section>}
           </section>
           <AskCard matchId={match?.id || 'demo'} />
         </aside>
@@ -320,8 +404,8 @@ function App() {
   )
 }
 
-function PredictionCard({ match, token, askSignIn, onError, onRefresh }: {
-  match: Match | null; token?: string; askSignIn: () => void; onError: (message: string) => void; onRefresh: () => void
+function PredictionCard({ match, token, existingPrediction, askSignIn, onError, onRefresh }: {
+  match: Match | null; token?: string; existingPrediction?: MyPrediction; askSignIn: () => void; onError: (message: string) => void; onRefresh: () => void
 }) {
   const [selected, setSelected] = useState<PredictionBucket | null>(null)
   const [submitted, setSubmitted] = useState(false)
@@ -349,9 +433,9 @@ function PredictionCard({ match, token, askSignIn, onError, onRefresh }: {
   }
 
   useEffect(() => {
-    setSubmitted(false)
-    setSelected(null)
-  }, [match?.matchNumber, match?.innings, over])
+    setSubmitted(Boolean(existingPrediction))
+    setSelected(existingPrediction?.bucket || null)
+  }, [existingPrediction?.bucket, existingPrediction?.id, match?.matchNumber, match?.innings, over])
 
   return <section className="panel prediction-panel" aria-labelledby="prediction-title">
     <div className="prediction-top"><span className="prediction-icon">↗</span><span className="section-kicker">CALL YOUR SHOT</span><span className={`lock-state ${isLocked ? 'locked' : ''}`}><i />{match?.status === 'completed' ? 'MATCH ENDED' : isLocked ? 'LOCKED' : 'OPEN'}</span></div>
